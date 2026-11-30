@@ -46,7 +46,7 @@ through QEMU/binfmt.
 To select a specific Alpine release:
 
 ```sh
-ALPINE_VERSION=3.23.3 ./build/build.sh
+ALPINE_VERSION=3.24.4 ./build/build.sh
 ```
 
 Artifacts are written to `dist/`. Only the `aarch64` target is currently

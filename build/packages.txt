@@ -42,5 +42,8 @@ bind-tools
 git
 htop
 
+# Scripting runtime
+python3
+
 # System information
 fastfetch
