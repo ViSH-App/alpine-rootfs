@@ -10,7 +10,7 @@ ARCH="${ARCH:-aarch64}"
 ALPINE_VERSION="${ALPINE_VERSION:-3.24.4}"
 ALPINE_BRANCH="${ALPINE_BRANCH:-v${ALPINE_VERSION%.*}}"
 AOT_SNAPSHOT_TAG="${AOT_SNAPSHOT_TAG:-v${ALPINE_VERSION}-$(date -u +%Y%m%d-%H%M)}"
-AOT_REPO_BASE_URL="${AOT_REPO_BASE_URL:-https://repo.vishapp.dev/alpine-aot}"
+REPO_BASE_URL="${REPO_BASE_URL:-https://repo.vishapp.dev/alpine}"
 
 case "$ARCH" in
   aarch64) DOCKER_PLATFORM="linux/arm64" ;;
@@ -40,13 +40,13 @@ cleanup() {
 trap cleanup EXIT
 
 if [ -n "${ALPINE_REPO_SIGNING_KEY_FILE:-}" ]; then
-  DOCKER_KEY_ARGS=(-v "${ALPINE_REPO_SIGNING_KEY_FILE}:/run/secrets/vish-aot.rsa:ro")
+  DOCKER_KEY_ARGS=(-v "${ALPINE_REPO_SIGNING_KEY_FILE}:/run/secrets/vish-repo.rsa:ro")
 elif [ -n "${ALPINE_REPO_SIGNING_KEY:-}" ]; then
   KEY_TMP="$(mktemp -d)"
   chmod 700 "$KEY_TMP"
-  printf '%s\n' "$ALPINE_REPO_SIGNING_KEY" > "$KEY_TMP/vish-aot.rsa"
-  chmod 600 "$KEY_TMP/vish-aot.rsa"
-  DOCKER_KEY_ARGS=(-v "$KEY_TMP/vish-aot.rsa:/run/secrets/vish-aot.rsa:ro")
+  printf '%s\n' "$ALPINE_REPO_SIGNING_KEY" > "$KEY_TMP/vish-repo.rsa"
+  chmod 600 "$KEY_TMP/vish-repo.rsa"
+  DOCKER_KEY_ARGS=(-v "$KEY_TMP/vish-repo.rsa:/run/secrets/vish-repo.rsa:ro")
 fi
 
 echo ">> Building $OUT_NAME, $OUT_NAME_ZSTD (alpine $ALPINE_VERSION, $ARCH on $DOCKER_PLATFORM, tag $AOT_SNAPSHOT_TAG)"
@@ -61,7 +61,7 @@ docker run --rm --platform "$DOCKER_PLATFORM" \
   -e OUT_NAME="$OUT_NAME" \
   -e OUT_NAME_ZSTD="$OUT_NAME_ZSTD" \
   -e AOT_SNAPSHOT_TAG="$AOT_SNAPSHOT_TAG" \
-  -e AOT_REPO_BASE_URL="$AOT_REPO_BASE_URL" \
+  -e REPO_BASE_URL="$REPO_BASE_URL" \
   "alpine:${ALPINE_VERSION}" \
   /build/inside.sh
 

@@ -49,7 +49,7 @@ jobs:
           ALPINE_REPO_SIGNING_KEY: ${{ secrets.ALPINE_REPO_SIGNING_KEY }}
         run: ./build/build.sh
 
-      - name: Publish AOT apk repository to Cloudflare R2
+      - name: Publish apk repository to Cloudflare R2
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -60,10 +60,18 @@ jobs:
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
           set -euo pipefail
-          aws s3 sync dist/aot-repo/ "s3://${R2_BUCKET}/alpine-aot/${SHORT_VER}/${TAG}/" \
+          aws s3 sync dist/aot-repo/ "s3://${R2_BUCKET}/alpine/${SHORT_VER}/${TAG}/" \
             --endpoint-url "${R2_ENDPOINT}" \
             --cache-control "public, max-age=31536000, immutable"
-          curl -fsI "https://repo.vishapp.dev/alpine-aot/${SHORT_VER}/${TAG}/${ARCH}/APKINDEX.tar.gz"
+          python3 build/gen-r2-index.py \
+            --bucket "${R2_BUCKET}" \
+            --endpoint "${R2_ENDPOINT}" \
+            "/" \
+            "alpine/" \
+            "alpine/${SHORT_VER}/" \
+            "alpine/${SHORT_VER}/${TAG}/" \
+            "alpine/${SHORT_VER}/${TAG}/${ARCH}/"
+          curl -fsI "https://repo.vishapp.dev/alpine/${SHORT_VER}/${TAG}/${ARCH}/APKINDEX.tar.gz"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3

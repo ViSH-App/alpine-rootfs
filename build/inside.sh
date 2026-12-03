@@ -12,7 +12,7 @@ set -eu
 : "${OUT_NAME:?}"
 : "${OUT_NAME_ZSTD:?}"
 : "${AOT_SNAPSHOT_TAG:?}"
-AOT_REPO_BASE_URL="${AOT_REPO_BASE_URL:-https://repo.vishapp.dev/alpine-aot}"
+REPO_BASE_URL="${REPO_BASE_URL:-https://repo.vishapp.dev/alpine}"
 
 TARGET=/tmp/rootfs
 WORK=/tmp/work
@@ -38,8 +38,8 @@ $MIRROR/$ALPINE_BRANCH/main
 $MIRROR/$ALPINE_BRANCH/community
 EOF
 
-# Install the ViSH AOT repository public key.
-install -m 0644 /build/vish-aot.rsa.pub "$TARGET/etc/apk/keys/vish-aot.rsa.pub"
+# Install the ViSH repository public key.
+install -m 0644 /build/vish-repo.rsa.pub "$TARGET/etc/apk/keys/vish-repo.rsa.pub"
 
 # Provide DNS to the chroot during install only.
 cp /etc/resolv.conf "$TARGET/etc/resolv.conf"
@@ -189,18 +189,18 @@ done < "$WORK/aot-pkgs.txt"
 echo ">> Indexing AOT apk repository"
 apk index --rewrite-arch "$ARCH" -o "$REPO_OUT/APKINDEX.tar.gz" "$REPO_OUT"/*.apk
 
-if [ -f /run/secrets/vish-aot.rsa ]; then
+if [ -f /run/secrets/vish-repo.rsa ]; then
   echo ">> Signing APKINDEX.tar.gz"
-  abuild-sign -k /run/secrets/vish-aot.rsa "$REPO_OUT/APKINDEX.tar.gz"
+  abuild-sign -k /run/secrets/vish-repo.rsa "$REPO_OUT/APKINDEX.tar.gz"
 else
-  echo ">> WARNING: /run/secrets/vish-aot.rsa not mounted; APKINDEX.tar.gz left unsigned (local build only)" >&2
+  echo ">> WARNING: /run/secrets/vish-repo.rsa not mounted; APKINDEX.tar.gz left unsigned (local build only)" >&2
 fi
 
-# Register the ViSH AOT tagged repository and pin all AOT packages in /etc/apk/world.
+# Register the ViSH tagged repository and pin accelerated packages in /etc/apk/world.
 # Placed after main/community so mirror previews keep showing the user's Alpine mirror.
 ALPINE_SHORT_VER="${ALPINE_BRANCH#v}"
-AOT_REPO_URL="${AOT_REPO_BASE_URL}/${ALPINE_SHORT_VER}/${AOT_SNAPSHOT_TAG}"
-printf '@vish-aot %s\n' "$AOT_REPO_URL" >> "$TARGET/etc/apk/repositories"
+VISH_REPO_URL="${REPO_BASE_URL}/${ALPINE_SHORT_VER}/${AOT_SNAPSHOT_TAG}"
+printf '@vish %s\n' "$VISH_REPO_URL" >> "$TARGET/etc/apk/repositories"
 
 python3 - "$TARGET/etc/apk/world" "$WORK/aot-pkgs.txt" <<'PY'
 import re, sys
@@ -212,7 +212,7 @@ with open(aot_path, encoding="utf-8") as f:
         s = line.strip()
         if s and "=" in s:
             pkg, ver = s.split("=", 1)
-            pins[pkg] = f"{pkg}={ver}@vish-aot"
+            pins[pkg] = f"{pkg}={ver}@vish"
 
 entries = {}
 order = []
@@ -237,9 +237,9 @@ with open(world_path, "w", encoding="utf-8") as f:
 PY
 
 mkdir -p "$TARGET/.vish"
-cut -d= -f1 "$WORK/aot-pkgs.txt" | LC_ALL=C sort -u > "$TARGET/.vish/aot-locked-packages"
-printf '%s\n' "$AOT_SNAPSHOT_TAG" > "$TARGET/.vish/aot-snapshot"
-chmod 0644 "$TARGET/.vish/aot-locked-packages" "$TARGET/.vish/aot-snapshot"
+cut -d= -f1 "$WORK/aot-pkgs.txt" | LC_ALL=C sort -u > "$TARGET/.vish/locked-packages"
+printf '%s\n' "$AOT_SNAPSHOT_TAG" > "$TARGET/.vish/repo-snapshot"
+chmod 0644 "$TARGET/.vish/locked-packages" "$TARGET/.vish/repo-snapshot"
 
 # Ship default DNS so consumers have working resolution out of the box.
 cat > "$TARGET/etc/resolv.conf" <<EOF
