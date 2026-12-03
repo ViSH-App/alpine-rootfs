@@ -1,0 +1,36 @@
+# ELF paths covered by ViSH AOTAlpine.framework (kept in sync with
+# ViSH/app/Scripts/xcode-aot.sh ALPINE_PATTERNS).
+lib/ld-musl-aarch64.so.1
+lib/libgcompat.so.0
+lib/ld-linux-aarch64.so.1
+usr/lib/libgcc_s.so.1
+usr/lib/libstdc++.so.6.*
+bin/busybox
+bin/bash
+usr/lib/libreadline.so.8.*
+usr/lib/libncursesw.so.6.*
+bin/sed
+sbin/apk
+usr/lib/libapk.so.3.*
+usr/lib/libz.so.1.*
+usr/lib/libzstd.so.1.*
+usr/bin/rg
+usr/bin/git
+usr/lib/libpcre2-8.so.0.*
+usr/bin/ssh
+usr/bin/scp
+usr/bin/sftp
+usr/bin/ssh-agent
+usr/bin/ssh-add
+usr/bin/ssh-keygen
+usr/bin/ssh-keyscan
+usr/bin/curl
+usr/lib/libcurl.so.4.*
+usr/lib/libssl.so.3
+usr/bin/python3.*
+usr/lib/libpython3.*.so.1.0
+usr/lib/libffi.so.8.*
+usr/lib/libexpat.so.1.*
+usr/lib/libbz2.so.1.0.*
+usr/lib/liblzma.so.5.*
+usr/lib/libsqlite3.so.3.*

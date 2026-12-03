@@ -1,7 +1,9 @@
 #!/bin/sh
 # Runs inside an aarch64 alpine:${ALPINE_VERSION} container.
 # Bootstraps the official Alpine miniroot tarball, installs the package set,
-# strips caches/dynamic mountpoints, and emits a clean rootfs tarball.
+# builds and signs the matching AOT apk repository, pins AOT packages in
+# /etc/apk/world, strips caches/dynamic mountpoints, and emits a clean rootfs
+# tarball.
 set -eu
 
 : "${ALPINE_BRANCH:?}"
@@ -9,12 +11,15 @@ set -eu
 : "${ARCH:?}"
 : "${OUT_NAME:?}"
 : "${OUT_NAME_ZSTD:?}"
+: "${AOT_SNAPSHOT_TAG:?}"
+AOT_REPO_BASE_URL="${AOT_REPO_BASE_URL:-https://repo.vishapp.dev/alpine-aot}"
 
 TARGET=/tmp/rootfs
 WORK=/tmp/work
-mkdir -p "$TARGET" "$WORK"
+REPO_OUT="/out/aot-repo/${ARCH}"
+mkdir -p "$TARGET" "$WORK" "$REPO_OUT"
 
-apk add --no-cache curl tar zstd >/dev/null
+apk add --no-cache curl tar zstd abuild python3 >/dev/null
 
 MIRROR="https://dl-cdn.alpinelinux.org/alpine"
 MIN_TARBALL="alpine-minirootfs-${ALPINE_VERSION}-${ARCH}.tar.gz"
@@ -27,11 +32,14 @@ echo ">> Extracting miniroot"
 tar -xzf "$WORK/$MIN_TARBALL" -C "$TARGET"
 
 # Configure repos for the target itself (so consumers can apk add later).
-mkdir -p "$TARGET/etc/apk"
+mkdir -p "$TARGET/etc/apk" "$TARGET/etc/apk/keys"
 cat > "$TARGET/etc/apk/repositories" <<EOF
 $MIRROR/$ALPINE_BRANCH/main
 $MIRROR/$ALPINE_BRANCH/community
 EOF
+
+# Install the ViSH AOT repository public key.
+install -m 0644 /build/vish-aot.rsa.pub "$TARGET/etc/apk/keys/vish-aot.rsa.pub"
 
 # Provide DNS to the chroot during install only.
 cp /etc/resolv.conf "$TARGET/etc/resolv.conf"
@@ -41,10 +49,183 @@ PACKAGES=$(grep -vE '^[[:space:]]*(#|$)' /build/packages.txt | tr '\n' ' ')
 echo ">> Installing packages:"
 echo "   $PACKAGES"
 chroot "$TARGET" /sbin/apk update
+# shellcheck disable=SC2086
 chroot "$TARGET" /sbin/apk add --no-cache $PACKAGES
 # The miniroot pins the base packages (musl, ca-certificates-bundle, ...) at
 # the point release; pull in the branch's security fixes as well.
 chroot "$TARGET" /sbin/apk upgrade --no-cache
+
+# Refresh apk index cache inside $TARGET so we can resolve same-origin -dev and
+# companion packages for the AOT repository.
+chroot "$TARGET" /sbin/apk update
+
+echo ">> Resolving AOT packages and companion -dev packages"
+python3 - "$TARGET" /build/aot-patterns.txt "$WORK/aot-pkgs.txt" "$WORK/repo-pkgs.txt" <<'PY'
+import fnmatch, glob, os, sys, tarfile
+
+target, patterns_path, aot_out, repo_out = sys.argv[1:5]
+
+patterns = []
+with open(patterns_path, encoding="utf-8") as f:
+    for line in f:
+        s = line.strip()
+        if s and not s.startswith("#"):
+            patterns.append(s)
+
+installed_db = os.path.join(target, "lib/apk/db/installed")
+file_to_pkg = {}
+pkg_ver = {}
+pkg_origin = {}
+with open(installed_db, encoding="utf-8", errors="replace") as f:
+    for stanza in f.read().split("\n\n"):
+        pkg = ver = origin = curdir = None
+        for line in stanza.splitlines():
+            if line.startswith("P:"):
+                pkg = line[2:]
+            elif line.startswith("V:"):
+                ver = line[2:]
+            elif line.startswith("o:"):
+                origin = line[2:]
+            elif line.startswith("F:"):
+                curdir = line[2:]
+            elif line.startswith("R:") and pkg is not None:
+                fname = line[2:]
+                rel = f"{curdir}/{fname}" if curdir else fname
+                file_to_pkg[rel] = pkg
+        if pkg:
+            pkg_ver[pkg] = ver
+            pkg_origin[pkg] = origin or pkg
+
+matched_patterns = {p: False for p in patterns}
+aot_pkgs = {}
+aot_origins = set()
+
+for rel, pkg in file_to_pkg.items():
+    hits = [p for p in patterns if fnmatch.fnmatch(rel, p)]
+    if not hits:
+        continue
+    full = os.path.join(target, rel)
+    if not os.path.isfile(full) or os.path.islink(full):
+        continue
+    with open(full, "rb") as ef:
+        if ef.read(4) != b"\x7fELF":
+            continue
+    for p in hits:
+        matched_patterns[p] = True
+    aot_pkgs[pkg] = pkg_ver[pkg]
+    aot_origins.add(pkg_origin[pkg])
+
+missing = [p for p, ok in matched_patterns.items() if not ok]
+if missing:
+    raise SystemExit(f"ERROR: unmatched AOT ELF patterns in rootfs: {missing}")
+
+# Find same-origin companion packages (runtime + -dev, excluding -doc/-dbg/-static/-pyc/-tests/-lang)
+# from cached APKINDEX tarballs so `apk add build-base python3-dev ...` resolves against
+# the exact AOT-pinned versions without conflicting with newer upstream revisions.
+skip_suffixes = ("-doc", "-dbg", "-static", "-pyc", "-tests", "-lang", "-zsh-completion", "-bash-completion", "-fish-completion")
+repo_pkgs = dict(aot_pkgs)
+
+for idx_path in sorted(glob.glob(os.path.join(target, "var/cache/apk/APKINDEX.*.tar.gz"))):
+    with tarfile.open(idx_path, "r:gz") as tf:
+        try:
+            m = tf.getmember("APKINDEX")
+        except KeyError:
+            continue
+        text = tf.extractfile(m).read().decode("utf-8", errors="replace")
+        for stanza in text.split("\n\n"):
+            pkg = ver = origin = None
+            for line in stanza.splitlines():
+                if line.startswith("P:"):
+                    pkg = line[2:]
+                elif line.startswith("V:"):
+                    ver = line[2:]
+                elif line.startswith("o:"):
+                    origin = line[2:]
+            if not pkg or not ver:
+                continue
+            origin = origin or pkg
+            if origin not in aot_origins:
+                continue
+            if pkg in repo_pkgs:
+                continue
+            if pkg.endswith(skip_suffixes):
+                continue
+            repo_pkgs[pkg] = ver
+
+with open(aot_out, "w", encoding="utf-8") as f:
+    for pkg in sorted(aot_pkgs):
+        f.write(f"{pkg}={aot_pkgs[pkg]}\n")
+
+with open(repo_out, "w", encoding="utf-8") as f:
+    for pkg in sorted(repo_pkgs):
+        f.write(f"{pkg}={repo_pkgs[pkg]}\n")
+
+print(f">> AOT packages: {len(aot_pkgs)}, total mirrored repo packages (with companions/-dev): {len(repo_pkgs)}")
+PY
+
+echo ">> Fetching AOT + companion .apk packages into $REPO_OUT"
+mkdir -p "$TARGET/tmp/aot-repo-fetch"
+# shellcheck disable=SC2046
+chroot "$TARGET" /sbin/apk fetch \
+  --output /tmp/aot-repo-fetch \
+  $(cat "$WORK/repo-pkgs.txt")
+mv "$TARGET/tmp/aot-repo-fetch"/*.apk "$REPO_OUT/"
+rmdir "$TARGET/tmp/aot-repo-fetch"
+
+echo ">> Indexing AOT apk repository"
+apk index --rewrite-arch "$ARCH" -o "$REPO_OUT/APKINDEX.tar.gz" "$REPO_OUT"/*.apk
+
+if [ -f /run/secrets/vish-aot.rsa ]; then
+  echo ">> Signing APKINDEX.tar.gz"
+  abuild-sign -k /run/secrets/vish-aot.rsa "$REPO_OUT/APKINDEX.tar.gz"
+else
+  echo ">> WARNING: /run/secrets/vish-aot.rsa not mounted; APKINDEX.tar.gz left unsigned (local build only)" >&2
+fi
+
+# Register the ViSH AOT tagged repository and pin all AOT packages in /etc/apk/world.
+# Placed after main/community so mirror previews keep showing the user's Alpine mirror.
+ALPINE_SHORT_VER="${ALPINE_BRANCH#v}"
+AOT_REPO_URL="${AOT_REPO_BASE_URL}/${ALPINE_SHORT_VER}/${AOT_SNAPSHOT_TAG}"
+printf '@vish-aot %s\n' "$AOT_REPO_URL" >> "$TARGET/etc/apk/repositories"
+
+python3 - "$TARGET/etc/apk/world" "$WORK/aot-pkgs.txt" <<'PY'
+import re, sys
+
+world_path, aot_path = sys.argv[1:3]
+pins = {}
+with open(aot_path, encoding="utf-8") as f:
+    for line in f:
+        s = line.strip()
+        if s and "=" in s:
+            pkg, ver = s.split("=", 1)
+            pins[pkg] = f"{pkg}={ver}@vish-aot"
+
+entries = {}
+order = []
+with open(world_path, encoding="utf-8") as f:
+    for line in f:
+        s = line.strip()
+        if not s:
+            continue
+        name = re.split(r"[=<>~@]", s, maxsplit=1)[0]
+        if name not in entries:
+            order.append(name)
+        entries[name] = s
+
+for pkg, spec in sorted(pins.items()):
+    if pkg not in entries:
+        order.append(pkg)
+    entries[pkg] = spec
+
+with open(world_path, "w", encoding="utf-8") as f:
+    for name in sorted(set(order)):
+        f.write(entries[name] + "\n")
+PY
+
+mkdir -p "$TARGET/.vish"
+cut -d= -f1 "$WORK/aot-pkgs.txt" | LC_ALL=C sort -u > "$TARGET/.vish/aot-locked-packages"
+printf '%s\n' "$AOT_SNAPSHOT_TAG" > "$TARGET/.vish/aot-snapshot"
+chmod 0644 "$TARGET/.vish/aot-locked-packages" "$TARGET/.vish/aot-snapshot"
 
 # Ship default DNS so consumers have working resolution out of the box.
 cat > "$TARGET/etc/resolv.conf" <<EOF
@@ -133,3 +314,4 @@ zstd -19 --long -T0 -q -o "/out/$OUT_NAME_ZSTD" "$TAR_TMP"
 rm -f "$TAR_TMP"
 
 ls -lah "/out/$OUT_NAME" "/out/$OUT_NAME_ZSTD"
+ls -lah "$REPO_OUT/APKINDEX.tar.gz"
