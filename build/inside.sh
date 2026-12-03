@@ -212,7 +212,7 @@ with open(aot_path, encoding="utf-8") as f:
         s = line.strip()
         if s and "=" in s:
             pkg, ver = s.split("=", 1)
-            pins[pkg] = f"{pkg}={ver}@vish"
+            pins[pkg] = f"{pkg}@vish={ver}"
 
 entries = {}
 order = []
