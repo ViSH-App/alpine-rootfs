@@ -119,10 +119,15 @@ missing = [p for p, ok in matched_patterns.items() if not ok]
 if missing:
     raise SystemExit(f"ERROR: unmatched AOT ELF patterns in rootfs: {missing}")
 
-# Find same-origin companion packages (runtime + -dev, excluding -doc/-dbg/-static/-pyc/-tests/-lang)
+# Find same-origin companion packages (runtime + -dev, excluding -doc/-dbg/-static/-pyc/-tests/-lang/-openrc/-krb5/-pam/-fips)
 # from cached APKINDEX tarballs so `apk add build-base python3-dev ...` resolves against
 # the exact AOT-pinned versions without conflicting with newer upstream revisions.
-skip_suffixes = ("-doc", "-dbg", "-static", "-pyc", "-tests", "-lang", "-zsh-completion", "-bash-completion", "-fish-completion")
+skip_suffixes = (
+    "-doc", "-dbg", "-static", "-pyc", "-tests", "-lang",
+    "-zsh-completion", "-bash-completion", "-fish-completion",
+    "-openrc", "-krb5", "-pam", "-fips", "-idle",
+    "-pycache-pyc0", "-pycache-pyc1", "-pycache-pyc2",
+)
 repo_pkgs = dict(aot_pkgs)
 
 for idx_path in sorted(glob.glob(os.path.join(target, "var/cache/apk/APKINDEX.*.tar.gz"))):
@@ -165,12 +170,21 @@ PY
 
 echo ">> Fetching AOT + companion .apk packages into $REPO_OUT"
 mkdir -p "$TARGET/tmp/aot-repo-fetch"
-# shellcheck disable=SC2046
-chroot "$TARGET" /sbin/apk fetch \
-  --output /tmp/aot-repo-fetch \
-  $(cat "$WORK/repo-pkgs.txt")
+# Fetch by package name (apk v3 fetch rejects `pkg=ver` in some modes and solves
+# all arguments together when passed at once; fetching individually avoids
+# solver conflicts between optional companion subpackages).
+cut -d= -f1 "$WORK/repo-pkgs.txt" | xargs -r -n 1 chroot "$TARGET" /sbin/apk fetch --output /tmp/aot-repo-fetch
 mv "$TARGET/tmp/aot-repo-fetch"/*.apk "$REPO_OUT/"
 rmdir "$TARGET/tmp/aot-repo-fetch"
+
+# Verify every AOT package's exact installed version was fetched into the repo.
+while IFS='=' read -r pkg ver; do
+  [ -n "$pkg" ] || continue
+  if [ ! -f "$REPO_OUT/${pkg}-${ver}.apk" ]; then
+    echo "ERROR: expected AOT package ${pkg}-${ver}.apk missing from $REPO_OUT" >&2
+    exit 1
+  fi
+done < "$WORK/aot-pkgs.txt"
 
 echo ">> Indexing AOT apk repository"
 apk index --rewrite-arch "$ARCH" -o "$REPO_OUT/APKINDEX.tar.gz" "$REPO_OUT"/*.apk
