@@ -24,6 +24,9 @@ vim
 file
 sed
 ripgrep
+jq
+patch
+fd
 
 # Account management (useradd/usermod/etc. — busybox only has adduser)
 shadow
