@@ -15,6 +15,9 @@ usr/lib/libapk.so.3.*
 usr/lib/libz.so.1.*
 usr/lib/libzstd.so.1.*
 usr/bin/rg
+usr/bin/jq
+usr/bin/patch
+usr/bin/fd
 usr/bin/git
 usr/lib/libpcre2-8.so.0.*
 usr/bin/ssh
